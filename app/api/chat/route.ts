@@ -195,12 +195,7 @@ export async function POST(req: NextRequest) {
 
       console.log(`[${candidate.name}] Resume Loaded`);
 
-      const evaluation = await evaluateCandidate(
-        candidate.id,
-        candidate.name,
-        relevantContext,
-        jobDescription
-      );
+  
 
       results.push(evaluation);
 
