@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".tmp-test",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "target": "ES2022",
+    "isolatedModules": false,
+    "strict": true
+  },
+  "include": [
+    "app/types/domain.ts",
+    "app/lib/money.ts",
+    "app/lib/normalize.ts",
+    "app/lib/matching.ts",
+    "app/lib/validation.ts",
+    "app/lib/decision.ts",
+    "app/lib/ocr.ts",
+    "app/lib/documentExtractor.ts",
+    "tests/**/*.ts"
+  ]
+}

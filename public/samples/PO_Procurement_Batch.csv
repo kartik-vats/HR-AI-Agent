@@ -1,0 +1,3 @@
+poNumber,vendorId,vendorName,poDate,currency,itemId,itemName,quantity,unitPrice,lineTotal,subtotal,totalTax,totalAmount
+PO-2026-401,VND-101,Apex Industrial Supplies Pvt Ltd,2026-11-10,INR,IND-601,Stainless Steel Flange Kit,20,1500,30000,30000,5400,35400
+PO-2026-402,VND-201,Metro Office Tech Solutions,2026-11-11,INR,IT-200,24-Port Managed Network Switch,2,25000,50000,50000,0,50000
