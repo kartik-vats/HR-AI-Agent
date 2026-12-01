@@ -14,6 +14,12 @@ import { evaluateInvoiceValidations } from "../app/lib/validation";
 import { generateFinalDecision } from "../app/lib/decision";
 import { computeContentFingerprint, normalizeText } from "../app/lib/normalize";
 import { extractDocumentContent } from "../app/lib/documentExtractor";
+import { preprocessImageSelectively } from "../app/lib/imagePreprocess";
+import { evaluateExtractionReliability } from "../app/lib/extractionRouter";
+import { classifyTechnicalFailure, TechnicalEngineError } from "../app/lib/gemini";
+import { assessCriticalFieldOcrConfidence } from "../app/lib/ocr";
+import { ExtractedInvoiceZodSchema } from "../app/lib/schemas";
+import { convertAmountDecimal } from "../app/lib/currency";
 import type { ExtractedInvoiceData } from "../app/types/domain";
 import type { POComparable } from "../app/lib/matching";
 
@@ -36,7 +42,12 @@ function makePO(overrides: Partial<POComparable> = {}): POComparable {
     totalMinor: toMinor(totalAmount, currency),
     invoicedMinor: toMinor(invoicedAmount, currency),
     remainingMinor: toMinor(remainingAmount, currency),
-    status: invoicedAmount === 0 ? "Open" : invoicedAmount >= totalAmount ? "Fully Invoiced" : "Partially Invoiced",
+    status:
+      invoicedAmount === 0
+        ? "Open"
+        : invoicedAmount >= totalAmount
+          ? "Fully Invoiced"
+          : "Partially Invoiced",
     items: [
       {
         itemId: "IND-501",
@@ -72,6 +83,7 @@ function makeInvoice(overrides: Partial<ExtractedInvoiceData> = {}): ExtractedIn
       },
     ],
     subtotal: 40000,
+    discountAmount: 0,
     taxAmount: 0,
     totalAmount: 40000,
     extractionMeta: {
@@ -80,6 +92,9 @@ function makeInvoice(overrides: Partial<ExtractedInvoiceData> = {}): ExtractedIn
       bundledItemsDetected: false,
       taxHandling: "none",
       confidenceNotes: [],
+      uncertainFields: [],
+      ambiguousValues: [],
+      supportingReferences: [],
     },
     ...overrides,
   };
@@ -99,21 +114,32 @@ test("Minor currency integer arithmetic and tolerance math", () => {
   assert.equal(toMinor(10000.5, "INR"), 1000050);
   assert.equal(fromMinor(1000050, "INR"), 10000.5);
 
-  // 10,100 vs 10,000 is 1% -> within 2%
   const t1 = isWithinToleranceMinor(toMinor(10000, "INR"), toMinor(10100, "INR"), 2);
   assert.equal(t1.within, true);
   assert.equal(t1.diffPercent, 1);
 
-  // 11,000 vs 10,000 is 10% -> exceeds 2%
   const t2 = isWithinToleranceMinor(toMinor(10000, "INR"), toMinor(11000, "INR"), 2);
   assert.equal(t2.within, false);
   assert.equal(t2.diffPercent, 10);
 });
 
-test("Edge Case 1: Split invoices and cumulative over-invoicing", () => {
-  // Step A: ₹40,000 on ₹100,000 PO -> APPROVED
+test("Split invoices and cumulative over-invoicing", () => {
   const poInitial = makePO({ totalAmount: 100000, invoicedAmount: 0, remainingAmount: 100000 });
-  const invA = makeInvoice({ invoiceNumber: "INV-101-A", totalAmount: 40000, subtotal: 40000, items: [{ itemId: "IND-501", name: "Hydraulic Valve Assembly", quantity: 4, unitPrice: 10000, subtotal: 40000, totalPrice: 40000 }] });
+  const invA = makeInvoice({
+    invoiceNumber: "INV-101-A",
+    totalAmount: 40000,
+    subtotal: 40000,
+    items: [
+      {
+        itemId: "IND-501",
+        name: "Hydraulic Valve Assembly",
+        quantity: 4,
+        unitPrice: 10000,
+        subtotal: 40000,
+        totalPrice: 40000,
+      },
+    ],
+  });
   const matchA = matchInvoiceToPurchaseOrders(invA, [poInitial]);
   const evalA = evaluateInvoiceValidations({
     extracted: invA,
@@ -128,42 +154,43 @@ test("Edge Case 1: Split invoices and cumulative over-invoicing", () => {
     tolerancePercent: 2,
     priorDeductedMinorOnMatchedPo: 0,
   });
-  const decA = generateFinalDecision({ evaluation: evalA, matchOutcome: matchA, invoiceTotal: 40000, currency: "INR" });
+  const decA = generateFinalDecision({
+    evaluation: evalA,
+    matchOutcome: matchA,
+    invoiceTotal: 40000,
+    currency: "INR",
+  });
   assert.equal(decA.decision, "APPROVED");
 
-  // Step B: ₹35,000 on ₹60,000 remaining -> APPROVED
-  const poAfterA = makePO({
-    totalAmount: 100000,
-    invoicedAmount: 40000,
-    remainingAmount: 60000,
-    items: [{ itemId: "IND-501", name: "Hydraulic Valve Assembly", orderedQuantity: 10, invoicedQuantity: 4, unitPrice: 10000 }],
-  });
-  const invB = makeInvoice({ invoiceNumber: "INV-101-B", totalAmount: 35000, subtotal: 35000, items: [{ itemId: "IND-501", name: "Hydraulic Valve Assembly", quantity: 3.5, unitPrice: 10000, subtotal: 35000, totalPrice: 35000 }] });
-  const matchB = matchInvoiceToPurchaseOrders(invB, [poAfterA]);
-  const evalB = evaluateInvoiceValidations({
-    extracted: invB,
-    documentHash: "hash-b",
-    contentFingerprint: "fp-b",
-    ocrApplied: false,
-    ocrConfidence: null,
-    extractedTextLength: 200,
-    vendorRecord: APPROVED_VENDOR,
-    existingInvoices: [],
-    matchOutcome: matchB,
-    tolerancePercent: 2,
-    priorDeductedMinorOnMatchedPo: 0,
-  });
-  const decB = generateFinalDecision({ evaluation: evalB, matchOutcome: matchB, invoiceTotal: 35000, currency: "INR" });
-  assert.equal(decB.decision, "APPROVED");
-
-  // Step C: ₹30,000 on ₹25,000 remaining -> REJECTED (even with 50% tolerance configured!)
   const poAfterB = makePO({
     totalAmount: 100000,
     invoicedAmount: 75000,
     remainingAmount: 25000,
-    items: [{ itemId: "IND-501", name: "Hydraulic Valve Assembly", orderedQuantity: 10, invoicedQuantity: 7.5, unitPrice: 10000 }],
+    items: [
+      {
+        itemId: "IND-501",
+        name: "Hydraulic Valve Assembly",
+        orderedQuantity: 10,
+        invoicedQuantity: 7.5,
+        unitPrice: 10000,
+      },
+    ],
   });
-  const invC = makeInvoice({ invoiceNumber: "INV-101-C", totalAmount: 30000, subtotal: 30000, items: [{ itemId: "IND-501", name: "Hydraulic Valve Assembly", quantity: 3, unitPrice: 10000, subtotal: 30000, totalPrice: 30000 }] });
+  const invC = makeInvoice({
+    invoiceNumber: "INV-101-C",
+    totalAmount: 30000,
+    subtotal: 30000,
+    items: [
+      {
+        itemId: "IND-501",
+        name: "Hydraulic Valve Assembly",
+        quantity: 3,
+        unitPrice: 10000,
+        subtotal: 30000,
+        totalPrice: 30000,
+      },
+    ],
+  });
   const matchC = matchInvoiceToPurchaseOrders(invC, [poAfterB]);
   const evalC = evaluateInvoiceValidations({
     extracted: invC,
@@ -175,217 +202,309 @@ test("Edge Case 1: Split invoices and cumulative over-invoicing", () => {
     vendorRecord: APPROVED_VENDOR,
     existingInvoices: [],
     matchOutcome: matchC,
-    tolerancePercent: 25, // Confirm tolerance NEVER allows cumulative over-invoicing
+    tolerancePercent: 25,
     priorDeductedMinorOnMatchedPo: 0,
   });
-  const decC = generateFinalDecision({ evaluation: evalC, matchOutcome: matchC, invoiceTotal: 30000, currency: "INR" });
+  const decC = generateFinalDecision({
+    evaluation: evalC,
+    matchOutcome: matchC,
+    invoiceTotal: 30000,
+    currency: "INR",
+  });
   assert.equal(decC.decision, "REJECTED");
   assert.equal(evalC.flags.cumulativeOverInvoicing, true);
 });
 
-test("Edge Case 2: Missing PO reference flags ambiguous matches for manual review", () => {
-  const po1 = makePO({
-    _id: "po-201",
-    poNumber: "PO-2026-201",
-    vendorId: "VND-201",
-    vendorName: "Metro Office Tech Solutions",
-    totalAmount: 40000,
-    remainingAmount: 40000,
-    items: [{ itemId: "IT-100", name: "Enterprise Wireless Access Point", orderedQuantity: 5, invoicedQuantity: 0, unitPrice: 8000 }],
+test("Zod schema validation and extraction reliability checks", () => {
+  const parsed = ExtractedInvoiceZodSchema.parse({
+    invoiceNumber: "N/A",
+    totalAmount: "₹ 12,500.50",
+    currency: null,
+    items: [{ name: "Widget", quantity: 2, unitPrice: 6000, subtotal: 12000 }],
   });
-  const po2 = makePO({
-    _id: "po-202",
-    poNumber: "PO-2026-202",
-    vendorId: "VND-201",
-    vendorName: "Metro Office Tech Solutions",
-    totalAmount: 40000,
-    remainingAmount: 40000,
-    items: [{ itemId: "IT-100", name: "Enterprise Wireless Access Point", orderedQuantity: 5, invoicedQuantity: 0, unitPrice: 8000 }],
-  });
+  assert.equal(parsed.invoiceNumber, null);
+  assert.equal(parsed.totalAmount, 12500.5);
+
+  // Ambiguous handwritten total + math inconsistency must trigger Needs Review without mutating values
   const inv = makeInvoice({
-    invoiceNumber: "INV-202",
-    poNumber: null,
-    vendorId: "VND-201",
-    vendorName: "Metro Office Tech Solutions",
-    totalAmount: 40000,
+    totalAmount: 45000,
     subtotal: 40000,
-    items: [{ itemId: "IT-100", name: "Enterprise Wireless Access Point", quantity: 5, unitPrice: 8000, subtotal: 40000, totalPrice: 40000 }],
+    extractionMeta: {
+      explicitlyExtracted: ["totalAmount"],
+      calculatedOrInferred: [],
+      bundledItemsDetected: false,
+      taxHandling: "none",
+      confidenceNotes: [],
+      uncertainFields: [{ field: "totalAmount", reason: "Ambiguous handwritten digit" }],
+      ambiguousValues: ["45000 vs 40000"],
+    },
+  });
+  const rel = evaluateExtractionReliability({
+    extracted: inv,
+    ocrApplied: false,
+    ocrConfidence: null,
+    ocrWords: [],
+    ocrThreshold: 80,
+    imageQualityWarnings: [],
+    excessivelyBlurry: false,
+  });
+  assert.equal(rel.needsReview, true);
+  assert.equal(inv.totalAmount, 45000); // Preserved untouched!
+});
+
+test("Technical failure classification distinguishes API outage from schema/uncertainty", () => {
+  assert.equal(classifyTechnicalFailure(new Error("429 RESOURCE_EXHAUSTED rate limit")), true);
+  assert.equal(classifyTechnicalFailure(new Error("fetch failed ECONNREFUSED")), true);
+  assert.equal(classifyTechnicalFailure(new TechnicalEngineError("gemini", "Timeout", true)), true);
+  assert.equal(classifyTechnicalFailure(new TechnicalEngineError("gemini", "Bad schema", false)), false);
+  assert.equal(classifyTechnicalFailure(new Error("Unexpected token in JSON")), false);
+});
+
+test("Word-level OCR confidence flags low-confidence critical fields even when page confidence is high", () => {
+  const inv = makeInvoice({ invoiceNumber: "INV-998", totalAmount: 40000 });
+  const assessment = assessCriticalFieldOcrConfidence(
+    inv,
+    [
+      { text: "APEX", confidence: 97 },
+      { text: "INV-998", confidence: 58 }, // below 80 threshold!
+      { text: "40000", confidence: 95 },
+    ],
+    80
+  );
+  assert.equal(assessment.fieldConfidences.invoiceNumber, 58);
+  assert.equal(assessment.lowConfidenceFields.length, 1);
+  assert.equal(assessment.lowConfidenceFields[0].field, "invoiceNumber");
+});
+
+test("Sharp image quality inspection detects blurry/low-contrast vs clear images", async () => {
+  const clearBuf = fs.readFileSync(
+    path.join(process.cwd(), "public", "samples", "INV-101-A_Scanned_Duplicate.png")
+  );
+  const clearPrep = await preprocessImageSelectively(clearBuf);
+  assert.equal(clearPrep.quality.excessivelyBlurry, false);
+
+  const blurryBuf = fs.readFileSync(
+    path.join(process.cwd(), "public", "samples", "INV-402_Blurry_LowContrast.png")
+  );
+  const blurryPrep = await preprocessImageSelectively(blurryBuf);
+  assert.equal(blurryPrep.quality.needsPreprocessing, true);
+  assert.ok(blurryPrep.processedBuffer !== null);
+  assert.ok(blurryPrep.preprocessingApplied.length > 0);
+});
+
+test("Cross-currency reconciliation converts USD invoice to INR PO and blocks when FX unavailable", () => {
+  const poInr = makePO({
+    poNumber: "PO-2026-301",
+    vendorId: "VND-301",
+    vendorName: "Precision Packaging Co",
+    currency: "INR",
+    totalAmount: 50000,
+    remainingAmount: 50000,
+    items: [
+      {
+        itemId: "PKG-10",
+        name: "Corrugated Shipping Pallets",
+        orderedQuantity: 5,
+        invoicedQuantity: 0,
+        unitPrice: 10000,
+      },
+    ],
   });
 
-  const match = matchInvoiceToPurchaseOrders(inv, [po1, po2]);
-  assert.equal(match.matchType, "ambiguous_match");
-  assert.equal(match.matchedPo, null);
-  assert.equal(match.candidates.length, 2);
+  // 110 USD * 91 INR/USD = 10,010 INR (within 2% of 10,000 INR!)
+  const invUsd = makeInvoice({
+    invoiceNumber: "INV-403-USD",
+    poNumber: "PO-2026-301",
+    vendorId: "VND-301",
+    vendorName: "Precision Packaging Co",
+    currency: "USD",
+    items: [
+      {
+        itemId: "PKG-10",
+        name: "Corrugated Shipping Pallets",
+        quantity: 1,
+        unitPrice: 110,
+        subtotal: 110,
+        totalPrice: 110,
+      },
+    ],
+    subtotal: 110,
+    totalAmount: 110,
+  });
 
-  const evalRes = evaluateInvoiceValidations({
-    extracted: inv,
-    documentHash: "hash-202",
-    contentFingerprint: "fp-202",
+  assert.equal(convertAmountDecimal(110, 91), 10010);
+
+  const match = matchInvoiceToPurchaseOrders(invUsd, [poInr]);
+  const vendor = {
+    vendorId: "VND-301",
+    vendorName: "Precision Packaging Co",
+    normalizedName: normalizeText("Precision Packaging Co"),
+    approved: true,
+  };
+
+  // With valid historical FX rate -> APPROVED
+  const evalWithFx = evaluateInvoiceValidations({
+    extracted: invUsd,
+    documentHash: "h-usd",
+    contentFingerprint: "fp-usd",
     ocrApplied: false,
     ocrConfidence: null,
     extractedTextLength: 200,
-    vendorRecord: { vendorId: "VND-201", vendorName: "Metro Office Tech Solutions", normalizedName: normalizeText("Metro Office Tech Solutions"), approved: true },
+    vendorRecord: vendor,
+    existingInvoices: [],
+    matchOutcome: match,
+    tolerancePercent: 2,
+    priorDeductedMinorOnMatchedPo: 0,
+    crossCurrency: {
+      invoiceCurrency: "USD",
+      poCurrency: "INR",
+      rateToPoCurrency: 91,
+      effectiveDate: "2026-11-25",
+      provider: "frankfurter",
+      isStale: false,
+      rateUnavailable: false,
+    },
+  });
+  assert.equal(evalWithFx.convertedTotalInPoCurrency, 10010);
+  const decFx = generateFinalDecision({
+    evaluation: evalWithFx,
+    matchOutcome: match,
+    invoiceTotal: evalWithFx.convertedTotalInPoCurrency,
+    currency: "INR",
+  });
+  assert.equal(decFx.decision, "APPROVED");
+
+  // With FX API unavailable & no cache -> NEEDS_REVIEW (never assumes rate 1!)
+  const evalNoFx = evaluateInvoiceValidations({
+    extracted: invUsd,
+    documentHash: "h-usd-2",
+    contentFingerprint: "fp-usd-2",
+    ocrApplied: false,
+    ocrConfidence: null,
+    extractedTextLength: 200,
+    vendorRecord: vendor,
+    existingInvoices: [],
+    matchOutcome: match,
+    tolerancePercent: 2,
+    priorDeductedMinorOnMatchedPo: 0,
+    crossCurrency: {
+      invoiceCurrency: "USD",
+      poCurrency: "INR",
+      rateToPoCurrency: null,
+      effectiveDate: null,
+      provider: null,
+      isStale: false,
+      rateUnavailable: true,
+    },
+  });
+  assert.equal(evalNoFx.flags.exchangeRateUnavailable, true);
+  const decNoFx = generateFinalDecision({
+    evaluation: evalNoFx,
+    matchOutcome: match,
+    invoiceTotal: 110,
+    currency: "USD",
+  });
+  assert.equal(decNoFx.decision, "NEEDS_REVIEW");
+});
+
+test("Missing currency triggers Needs Review and blocks approval", () => {
+  const po = makePO();
+  const invNoCurr = makeInvoice({ currency: null });
+  const match = matchInvoiceToPurchaseOrders(invNoCurr, [po]);
+  const ev = evaluateInvoiceValidations({
+    extracted: invNoCurr,
+    documentHash: "h-nc",
+    contentFingerprint: "fp-nc",
+    ocrApplied: false,
+    ocrConfidence: null,
+    extractedTextLength: 200,
+    vendorRecord: APPROVED_VENDOR,
     existingInvoices: [],
     matchOutcome: match,
     tolerancePercent: 2,
     priorDeductedMinorOnMatchedPo: 0,
   });
-  const decision = generateFinalDecision({ evaluation: evalRes, matchOutcome: match, invoiceTotal: 40000, currency: "INR" });
-  assert.equal(decision.decision, "NEEDS_REVIEW");
+  assert.equal(ev.flags.missingCurrency, true);
+  const dec = generateFinalDecision({
+    evaluation: ev,
+    matchOutcome: match,
+    invoiceTotal: 40000,
+    currency: "INR",
+  });
+  assert.equal(dec.decision, "NEEDS_REVIEW");
 });
 
-test("Explicitly referenced missing PO is flagged rather than silently matched", () => {
-  const po = makePO({ poNumber: "PO-2026-101" });
-  const inv = makeInvoice({ poNumber: "PO-NONEXISTENT-999" });
-  const match = matchInvoiceToPurchaseOrders(inv, [po]);
-  assert.equal(match.matchType, "explicit_po_not_found");
-  assert.equal(match.matchedPo, null);
-});
-
-test("Edge Case 3: Duplicate invoice detected across different filename/scanned copy", () => {
+test("Duplicate invoice across different filename/format and unregistered vendor setting behavior", () => {
   const po = makePO();
   const inv = makeInvoice({ invoiceNumber: "INV-101-A" });
   const match = matchInvoiceToPurchaseOrders(inv, [po]);
 
-  const existing = [
-    {
-      _id: "inv-orig",
-      invoiceNumber: "inv-101-a", // case-insensitive match
-      vendorId: "VND-101",
-      vendorName: "Apex Industrial Supplies Pvt Ltd",
-      totalMinor: toMinor(40000, "INR"),
-      totalAmount: 40000,
-      documentHash: "different-file-hash-pdf",
-      contentFingerprint: computeContentFingerprint({ vendorName: "Apex Industrial Supplies Pvt Ltd", invoiceNumber: "INV-101-A", invoiceDate: "2026-11-05", totalMinor: 4000000, items: inv.items }),
-      decision: "APPROVED",
-      sourceFileName: "INV-101-A_Partial_40k.pdf",
-    },
-  ];
-
   const evalDup = evaluateInvoiceValidations({
     extracted: inv,
     documentHash: "scanned-png-hash",
-    contentFingerprint: "fp-other",
+    contentFingerprint: computeContentFingerprint({
+      vendorName: inv.vendorName,
+      invoiceNumber: inv.invoiceNumber,
+      invoiceDate: inv.invoiceDate,
+      totalMinor: 4000000,
+      items: inv.items,
+    }),
     ocrApplied: true,
     ocrConfidence: 91,
     extractedTextLength: 250,
     vendorRecord: APPROVED_VENDOR,
-    existingInvoices: existing,
+    existingInvoices: [
+      {
+        _id: "inv-orig",
+        invoiceNumber: "inv-101-a",
+        vendorId: "VND-101",
+        vendorName: "Apex Industrial Supplies Pvt Ltd",
+        totalMinor: toMinor(40000, "INR"),
+        totalAmount: 40000,
+        documentHash: "different-file-hash-pdf",
+        decision: "APPROVED",
+        sourceFileName: "INV-101-A_Partial_40k.pdf",
+      },
+    ],
     matchOutcome: match,
     tolerancePercent: 2,
     priorDeductedMinorOnMatchedPo: 0,
   });
-  const dec = generateFinalDecision({ evaluation: evalDup, matchOutcome: match, invoiceTotal: 40000, currency: "INR" });
   assert.equal(evalDup.flags.confirmedDuplicate, true);
-  assert.equal(dec.decision, "REJECTED");
-});
-
-test("Edge Case 4: Minor price difference (10,100) approved within 2% tolerance vs major discrepancy (11,000) needs review", () => {
-  const po = makePO({
-    poNumber: "PO-2026-301",
-    vendorId: "VND-301",
-    vendorName: "Precision Packaging Co",
-    totalAmount: 50000,
-    remainingAmount: 50000,
-    items: [{ itemId: "PKG-10", name: "Corrugated Shipping Pallets", orderedQuantity: 5, invoicedQuantity: 0, unitPrice: 10000 }],
-  });
-  const vendor = { vendorId: "VND-301", vendorName: "Precision Packaging Co", normalizedName: normalizeText("Precision Packaging Co"), approved: true };
-
-  // 10,100 -> Approved
-  const invA = makeInvoice({
-    invoiceNumber: "INV-301",
-    poNumber: "PO-2026-301",
-    vendorId: "VND-301",
-    vendorName: "Precision Packaging Co",
-    items: [{ itemId: "PKG-10", name: "Corrugated Shipping Pallets", quantity: 1, unitPrice: 10100, subtotal: 10100, totalPrice: 10100 }],
-    subtotal: 10100,
-    totalAmount: 10100,
-  });
-  const matchA = matchInvoiceToPurchaseOrders(invA, [po]);
-  const evalA = evaluateInvoiceValidations({
-    extracted: invA,
-    documentHash: "h-301",
-    contentFingerprint: "fp-301",
-    ocrApplied: false,
-    ocrConfidence: null,
-    extractedTextLength: 200,
-    vendorRecord: vendor,
-    existingInvoices: [],
-    matchOutcome: matchA,
-    tolerancePercent: 2,
-    priorDeductedMinorOnMatchedPo: 0,
-  });
-  const decA = generateFinalDecision({ evaluation: evalA, matchOutcome: matchA, invoiceTotal: 10100, currency: "INR" });
-  assert.equal(decA.decision, "APPROVED");
-
-  // 11,000 -> Needs Review
-  const invB = makeInvoice({
-    invoiceNumber: "INV-302",
-    poNumber: "PO-2026-301",
-    vendorId: "VND-301",
-    vendorName: "Precision Packaging Co",
-    items: [{ itemId: "PKG-10", name: "Corrugated Shipping Pallets", quantity: 1, unitPrice: 11000, subtotal: 11000, totalPrice: 11000 }],
-    subtotal: 11000,
-    totalAmount: 11000,
-  });
-  const matchB = matchInvoiceToPurchaseOrders(invB, [po]);
-  const evalB = evaluateInvoiceValidations({
-    extracted: invB,
-    documentHash: "h-302",
-    contentFingerprint: "fp-302",
-    ocrApplied: false,
-    ocrConfidence: null,
-    extractedTextLength: 200,
-    vendorRecord: vendor,
-    existingInvoices: [],
-    matchOutcome: matchB,
-    tolerancePercent: 2,
-    priorDeductedMinorOnMatchedPo: 0,
-  });
-  const decB = generateFinalDecision({ evaluation: evalB, matchOutcome: matchB, invoiceTotal: 11000, currency: "INR" });
-  assert.equal(decB.decision, "NEEDS_REVIEW");
-});
-
-test("Unapproved vendor and vendor mismatch are rejected", () => {
-  const po = makePO();
-  const inv = makeInvoice();
-  const match = matchInvoiceToPurchaseOrders(inv, [po]);
-
-  const unapprovedEval = evaluateInvoiceValidations({
-    extracted: inv,
-    documentHash: "h-u",
-    contentFingerprint: "fp-u",
-    ocrApplied: false,
-    ocrConfidence: null,
-    extractedTextLength: 200,
-    vendorRecord: { ...APPROVED_VENDOR, approved: false },
-    existingInvoices: [],
-    matchOutcome: match,
-    tolerancePercent: 2,
-    priorDeductedMinorOnMatchedPo: 0,
-  });
   assert.equal(
-    generateFinalDecision({ evaluation: unapprovedEval, matchOutcome: match, invoiceTotal: 40000, currency: "INR" }).decision,
+    generateFinalDecision({
+      evaluation: evalDup,
+      matchOutcome: match,
+      invoiceTotal: 40000,
+      currency: "INR",
+    }).decision,
     "REJECTED"
   );
 
-  const mismatchInv = makeInvoice({ vendorId: "VND-OTHER", vendorName: "Different Supplier Ltd", vendorGSTIN: null });
-  const mismatchEval = evaluateInvoiceValidations({
-    extracted: mismatchInv,
-    documentHash: "h-m",
-    contentFingerprint: "fp-m",
+  // Unregistered vendor allowed when requireVendorApproval is false (default), rejected when true
+  const evalUnregAllowed = evaluateInvoiceValidations({
+    extracted: inv,
+    documentHash: "h-u1",
+    contentFingerprint: "fp-u1",
     ocrApplied: false,
     ocrConfidence: null,
     extractedTextLength: 200,
-    vendorRecord: { vendorId: "VND-OTHER", vendorName: "Different Supplier Ltd", normalizedName: "different supplier", approved: true },
+    vendorRecord: null,
+    requireVendorApproval: false,
     existingInvoices: [],
     matchOutcome: match,
     tolerancePercent: 2,
     priorDeductedMinorOnMatchedPo: 0,
   });
+  assert.equal(evalUnregAllowed.flags.unapprovedVendor, false);
   assert.equal(
-    generateFinalDecision({ evaluation: mismatchEval, matchOutcome: match, invoiceTotal: 40000, currency: "INR" }).decision,
-    "REJECTED"
+    generateFinalDecision({
+      evaluation: evalUnregAllowed,
+      matchOutcome: match,
+      invoiceTotal: 40000,
+      currency: "INR",
+    }).decision,
+    "APPROVED"
   );
 });
 

@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { extractDocumentContent } from "../../../lib/documentExtractor";
-import { extractPOWithGroq } from "../../../lib/groq";
 import connectDB from "../../../lib/db";
 import PurchaseOrder from "../../../models/PurchaseOrder";
+import { routeAndExtractPO } from "../../../lib/extractionRouter";
+import { convertAmountDecimal, getExchangeRate } from "../../../lib/currency";
 import { fromMinor, normalizeCurrency, toMinor } from "../../../lib/money";
 import { normalizeText } from "../../../lib/normalize";
 
@@ -20,7 +20,11 @@ export async function POST(req: NextRequest) {
 
     if (files.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Please upload at least one PO file (PDF, DOCX, Image, CSV, or XLSX)." },
+        {
+          success: false,
+          error:
+            "Please upload at least one PO file (PDF, DOCX, Image, CSV, or XLSX).",
+        },
         { status: 400 }
       );
     }
@@ -30,6 +34,7 @@ export async function POST(req: NextRequest) {
       fileName: string;
       success: boolean;
       ocrApplied?: boolean;
+      extractionEngine?: string;
       purchaseOrders?: unknown[];
       error?: string;
     }> = [];
@@ -37,21 +42,15 @@ export async function POST(req: NextRequest) {
     for (const file of files) {
       try {
         const buffer = Buffer.from(await file.arrayBuffer());
-        const extractedDoc = await extractDocumentContent(buffer, file.name, file.type);
-
-        let poPayloads = extractedDoc.structuredPOsFromSpreadsheet;
-
-        if (!poPayloads || poPayloads.length === 0) {
-          if (!extractedDoc.text) {
-            throw new Error("No readable text extracted from file");
-          }
-          const { normalized } = await extractPOWithGroq(file.name, extractedDoc.text);
-          poPayloads = [normalized];
-        }
+        const routed = await routeAndExtractPO({
+          buffer,
+          fileName: file.name,
+          mimeType: file.type,
+        });
 
         const savedOrParsed: unknown[] = [];
 
-        for (const poData of poPayloads) {
+        for (const poData of routed.purchaseOrders) {
           const currency = normalizeCurrency(poData.currency || "INR");
           const items = (poData.items || []).map((it) => {
             const qty = it.orderedQuantity ?? 0;
@@ -65,6 +64,7 @@ export async function POST(req: NextRequest) {
               hsnCode: it.hsnCode ?? null,
               unit: it.unit ?? null,
               orderedQuantity: qty,
+              deliveredQuantity: it.deliveredQuantity ?? null,
               invoicedQuantity: 0,
               unitPrice: price,
               taxRate: it.taxRate ?? null,
@@ -76,13 +76,55 @@ export async function POST(req: NextRequest) {
             };
           });
 
-          const computedSub = Number(items.reduce((s, i) => s + (i.subtotal ?? 0), 0).toFixed(2));
+          const computedSub = Number(
+            items.reduce((s, i) => s + (i.subtotal ?? 0), 0).toFixed(2)
+          );
           const subtotal = poData.subtotal ?? computedSub;
           const taxAmount = poData.taxAmount ?? 0;
-          const totalAmount = poData.totalAmount ?? Number((subtotal + taxAmount).toFixed(2));
+          const totalAmount =
+            poData.totalAmount ?? Number((subtotal + taxAmount).toFixed(2));
           const totalMinor = toMinor(totalAmount, currency);
           const vendorName = poData.vendorName || "Unknown Vendor";
-          const poNumber = poData.poNumber || `PO-${Date.now().toString(36).toUpperCase()}`;
+          const poNumber =
+            poData.poNumber || `PO-${Date.now().toString(36).toUpperCase()}`;
+
+          // Normalize into INR for consistent reporting
+          let normalizedTotalAmount: number | null =
+            currency === "INR" ? totalAmount : null;
+          let exchangeRateUsed: number | null = currency === "INR" ? 1 : null;
+          let exchangeRateDate: string | null =
+            poData.poDate || new Date().toISOString().slice(0, 10);
+          let exchangeRateProvider: string | null =
+            currency === "INR" ? "identity" : null;
+
+          if (currency !== "INR") {
+            const fx = await getExchangeRate({
+              fromCurrency: currency,
+              toCurrency: "INR",
+              date: poData.poDate,
+            });
+            if (fx) {
+              exchangeRateUsed = fx.rate;
+              exchangeRateDate = fx.effectiveDate;
+              exchangeRateProvider = fx.provider;
+              normalizedTotalAmount = convertAmountDecimal(totalAmount, fx.rate);
+            }
+          }
+
+          const hasDeliveryInfo = items.some(
+            (i) => i.deliveredQuantity !== null && i.deliveredQuantity !== undefined
+          );
+          const deliveryStatus:
+            | "Unknown"
+            | "Pending"
+            | "Partially Fulfilled"
+            | "Completed" = !hasDeliveryInfo
+            ? "Unknown"
+            : items.every((i) => (i.deliveredQuantity ?? 0) >= i.orderedQuantity)
+              ? "Completed"
+              : items.some((i) => (i.deliveredQuantity ?? 0) > 0)
+                ? "Partially Fulfilled"
+                : "Pending";
 
           const record = {
             poNumber,
@@ -93,6 +135,12 @@ export async function POST(req: NextRequest) {
             poDate: poData.poDate ? new Date(poData.poDate) : null,
             deliveryDate: poData.deliveryDate ? new Date(poData.deliveryDate) : null,
             currency,
+            originalCurrency: currency,
+            normalizedCurrency: "INR",
+            normalizedTotalAmount,
+            exchangeRateUsed,
+            exchangeRateDate,
+            exchangeRateProvider,
             items,
             subtotal,
             taxAmount,
@@ -105,11 +153,12 @@ export async function POST(req: NextRequest) {
             invoicedMinor: 0,
             remainingMinor: totalMinor,
             status: "Open" as const,
+            deliveryStatus,
             sourceFileName: file.name,
-            sourceMimeType: extractedDoc.mimeType,
-            extractedText: extractedDoc.text,
+            sourceMimeType: routed.mimeType,
+            extractedText: routed.extractedText,
             extractedJson: poData,
-            documentHash: extractedDoc.documentHash,
+            documentHash: routed.documentHash,
           };
 
           if (shouldSave) {
@@ -127,7 +176,8 @@ export async function POST(req: NextRequest) {
         results.push({
           fileName: file.name,
           success: true,
-          ocrApplied: extractedDoc.ocrApplied,
+          ocrApplied: routed.ocrApplied,
+          extractionEngine: routed.extractionEngine,
           purchaseOrders: savedOrParsed,
         });
       } catch (err) {

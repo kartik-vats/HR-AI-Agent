@@ -3,6 +3,9 @@ import mongoose, { Model, Schema } from "mongoose";
 export interface ISettings {
   key: string;
   amountTolerancePercent: number;
+  ocrConfidenceThreshold: number;
+  requireVendorApproval: boolean;
+  baseCurrency: string;
 }
 
 const SettingsSchema = new Schema<ISettings>(
@@ -14,6 +17,25 @@ const SettingsSchema = new Schema<ISettings>(
       default: 2,
       min: 0,
       max: 100,
+    },
+    ocrConfidenceThreshold: {
+      type: Number,
+      required: true,
+      default: 80,
+      min: 0,
+      max: 100,
+    },
+    requireVendorApproval: {
+      type: Boolean,
+      required: true,
+      default: false,
+    },
+    baseCurrency: {
+      type: String,
+      required: true,
+      default: "INR",
+      uppercase: true,
+      trim: true,
     },
   },
   { timestamps: true }

@@ -340,6 +340,103 @@ async function main() {
   const csvContent = XLSX.utils.sheet_to_csv(ws);
   fs.writeFileSync(path.join(SAMPLES_DIR, "PO_Procurement_Batch.csv"), csvContent, "utf-8");
 
+  // 10. Synthetic Handwritten-style Invoice PNG (cursive / angled strokes)
+  {
+    const canvas = createCanvas(1100, 1200);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fdfcf7";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#94a3b8";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(35, 35, 1030, 1130);
+
+    ctx.fillStyle = "#1e293b";
+    ctx.font = "italic 34px Georgia";
+    ctx.fillText("HANDWRITTEN INVOICE (SYNTHETIC)", 70, 100);
+
+    ctx.font = "italic 26px Georgia";
+    const hwLines = [
+      "Invoice No: INV-401-HW",
+      "Date: 2026-11-24",
+      "Vendor: Precision Packaging Co",
+      "PO Ref: PO-2026-301",
+      "Currency: INR",
+      "Item: Corrugated Shipping Pallets (PKG-10)",
+      "Qty: 2  x  10000  =  20000",
+      "Tax: 0",
+      "Total Amount: INR 20000",
+    ];
+    let y = 175;
+    for (const line of hwLines) {
+      ctx.save();
+      ctx.translate(80, y);
+      ctx.rotate(-0.015);
+      ctx.fillText(line, 0, 0);
+      ctx.restore();
+      y += 65;
+    }
+    fs.writeFileSync(
+      path.join(SAMPLES_DIR, "INV-401_Handwritten_Sample.png"),
+      canvas.toBuffer("image/png")
+    );
+  }
+
+  // 11. Synthetic Blurry & Low-Contrast Invoice PNG (using sharp blur + modulate)
+  {
+    const sharp = (await import("sharp")).default;
+    const rawBuf = createScannedImageBuffer("PRECISION PACKAGING CO - INVOICE", [
+      "SYNTHETIC BLURRY & LOW CONTRAST SAMPLE",
+      "Invoice Number: INV-402-BLUR",
+      "Invoice Date: 2026-11-25",
+      "Referenced PO: PO-2026-301",
+      "Vendor Name: Precision Packaging Co",
+      "Currency: INR",
+      "Item: Corrugated Shipping Pallets | Qty: 1 | Unit Price: 10000",
+      "Total Amount: INR 10000.00",
+    ]);
+    const blurryBuf = await sharp(rawBuf)
+      .blur(2.2)
+      .modulate({ brightness: 1.05, saturation: 0.4 })
+      .linear(0.55, 80) // compress contrast
+      .png()
+      .toBuffer();
+    fs.writeFileSync(path.join(SAMPLES_DIR, "INV-402_Blurry_LowContrast.png"), blurryBuf);
+  }
+
+  // 12. Synthetic Rotated Invoice PNG
+  {
+    const sharp = (await import("sharp")).default;
+    const rawBuf = createScannedImageBuffer("APEX INDUSTRIAL SUPPLIES - INVOICE", [
+      "SYNTHETIC ROTATED SAMPLE",
+      "Invoice Number: INV-404-ROT",
+      "PO Reference: PO-2026-101",
+      "Vendor Name: Apex Industrial Supplies Pvt Ltd",
+      "Currency: INR",
+      "Item: Hydraulic Valve Assembly | Qty: 1 | Unit Price: 10000",
+      "Total Amount: INR 10000.00",
+    ]);
+    const rotatedBuf = await sharp(rawBuf).rotate(90).png().toBuffer();
+    fs.writeFileSync(path.join(SAMPLES_DIR, "INV-404_Rotated.png"), rotatedBuf);
+  }
+
+  // 13. Synthetic USD Cross-Currency Invoice PDF
+  {
+    const usdPdf = await createPdfBuffer("INTERNATIONAL VENDOR INVOICE (SYNTHETIC)", [
+      "Invoice Number: INV-403-USD",
+      "Invoice Date: 2026-11-25",
+      "Due Date: 2026-12-25",
+      "PO Reference: PO-2026-301",
+      "Vendor ID: VND-301",
+      "Vendor Name: Precision Packaging Co",
+      "Currency: USD",
+      "Item: PKG-10 Corrugated Shipping Pallets | Qty: 1 | Unit Price: USD 110.00",
+      "Subtotal: USD 110.00",
+      "Tax: USD 0.00",
+      "Total Amount: USD 110.00",
+    ]);
+    fs.writeFileSync(path.join(SAMPLES_DIR, "INV-403_USD_CrossCurrency.pdf"), usdPdf);
+  }
+
   console.log("Generated synthetic sample files in public/samples/");
 }
 

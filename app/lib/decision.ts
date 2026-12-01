@@ -19,11 +19,7 @@ export function generateFinalDecision(params: {
   const { flags } = evaluation;
   const matchedPo: POComparable | null = matchOutcome.matchedPo;
 
-  // Priority 1: REJECTED conditions
-  // - Confirmed duplicate invoice
-  // - Unapproved vendor
-  // - Confirmed vendor mismatch
-  // - Cumulative invoice amount exceeds the PO limit
+  // Priority 1: REJECTED conditions (hard financial/compliance safeguards)
   if (flags.confirmedDuplicate) {
     return {
       decision: "REJECTED",
@@ -38,9 +34,9 @@ export function generateFinalDecision(params: {
     return {
       decision: "REJECTED",
       explanation:
-        "Rejected because the vendor is either unregistered or marked as unapproved in Vendor Management.",
+        "Rejected because the vendor is marked as unapproved or unregistered under strict vendor approval rules.",
       recommendedAction:
-        "Complete vendor onboarding and approve the vendor on the Vendors page before reprocessing.",
+        "Verify vendor compliance and approve the vendor on the Vendors page before reprocessing.",
     };
   }
 
@@ -62,16 +58,13 @@ export function generateFinalDecision(params: {
     };
   }
 
-  // Priority 2: NEEDS REVIEW conditions
-  // - Missing critical information
-  // - Ambiguous PO match
-  // - Unclear OCR results
-  // - Significant price or quantity discrepancy
-  // - No matching PO found
-  // - Suspicious duplicate
+  // Priority 2: NEEDS REVIEW conditions (never auto-approve uncertain extraction or unresolved issues!)
   const reviewReasons: string[] = [];
+  if (flags.extractionUncertainty) reviewReasons.push("extraction uncertainty or conflicting extracted fields");
   if (flags.missingCriticalInfo) reviewReasons.push("missing critical invoice fields");
-  if (flags.unclearOcr) reviewReasons.push("low OCR confidence");
+  if (flags.missingCurrency) reviewReasons.push("missing or ambiguous currency");
+  if (flags.unclearOcr) reviewReasons.push("low Tesseract OCR confidence");
+  if (flags.exchangeRateUnavailable) reviewReasons.push("exchange rate unavailable for cross-currency reconciliation");
   if (flags.poMissingOrAmbiguous) {
     reviewReasons.push(
       matchOutcome.matchType === "ambiguous_match"
@@ -82,7 +75,9 @@ export function generateFinalDecision(params: {
     );
   }
   if (flags.suspiciousDuplicate) reviewReasons.push("suspicious duplicate content/document hash");
-  if (flags.significantDiscrepancy) reviewReasons.push("price, quantity, currency, or calculation discrepancy outside tolerance");
+  if (flags.significantDiscrepancy) {
+    reviewReasons.push("price, quantity, currency, or calculation discrepancy outside tolerance");
+  }
 
   if (reviewReasons.length > 0) {
     return {
@@ -90,16 +85,16 @@ export function generateFinalDecision(params: {
       explanation: `Flagged for manual review due to: ${reviewReasons.join("; ")}.`,
       recommendedAction:
         matchOutcome.matchType === "ambiguous_match"
-          ? "Review the candidate Purchase Orders listed below, select or verify the intended PO, and reprocess or manually resolve."
-          : "Inspect the validation breakdown and extracted document fields, resolve discrepancies with procurement/vendor, and reprocess.",
+          ? "Review the candidate Purchase Orders below, select the intended PO, verify fields, and revalidate."
+          : "Inspect highlighted uncertain/discrepant fields, edit extracted data or upload a clearer copy, and rerun validation.",
     };
   }
 
   // Priority 3: APPROVED
   return {
     decision: "APPROVED",
-    explanation: `Approved: Vendor is approved, invoice is unique, all critical fields are present, and amounts/quantities align with PO ${matchedPo?.poNumber || ""} within configured tolerance and remaining balance.`,
+    explanation: `Approved: Invoice is unique, extraction is verified, all critical fields are present, and amounts/quantities align with PO ${matchedPo?.poNumber || ""} within configured tolerance and remaining balance.`,
     recommendedAction:
-      "Proceed to payment scheduling. Consumed PO balance has been updated.",
+      "Proceed to payment tracking. Consumed PO balance has been updated.",
   };
 }

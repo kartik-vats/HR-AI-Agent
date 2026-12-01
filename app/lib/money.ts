@@ -3,6 +3,18 @@
  * Avoids floating-point rounding bugs in financial comparisons and balance tracking.
  */
 
+export const SUPPORTED_CURRENCIES = [
+  { code: "INR", symbol: "₹", name: "Indian Rupee" },
+  { code: "USD", symbol: "$", name: "US Dollar" },
+  { code: "EUR", symbol: "€", name: "Euro" },
+  { code: "GBP", symbol: "£", name: "British Pound" },
+  { code: "AED", symbol: "د.إ", name: "UAE Dirham" },
+  { code: "JPY", symbol: "¥", name: "Japanese Yen" },
+  { code: "CAD", symbol: "CA$", name: "Canadian Dollar" },
+  { code: "AUD", symbol: "A$", name: "Australian Dollar" },
+  { code: "SGD", symbol: "S$", name: "Singapore Dollar" },
+] as const;
+
 const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "VND"]);
 
 export function getMinorFactor(currency?: string | null): number {

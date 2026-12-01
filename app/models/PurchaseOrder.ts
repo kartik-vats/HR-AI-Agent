@@ -7,6 +7,7 @@ export interface IPOItemDoc {
   hsnCode?: string | null;
   unit?: string | null;
   orderedQuantity: number;
+  deliveredQuantity?: number | null;
   invoicedQuantity: number;
   unitPrice: number;
   taxRate?: number | null;
@@ -26,6 +27,12 @@ export interface IPurchaseOrder {
   poDate?: Date | null;
   deliveryDate?: Date | null;
   currency: string;
+  originalCurrency?: string | null;
+  normalizedCurrency?: string | null;
+  normalizedTotalAmount?: number | null;
+  exchangeRateUsed?: number | null;
+  exchangeRateDate?: string | null;
+  exchangeRateProvider?: string | null;
   items: IPOItemDoc[];
   subtotal: number;
   taxAmount: number;
@@ -38,6 +45,7 @@ export interface IPurchaseOrder {
   invoicedMinor: number;
   remainingMinor: number;
   status: "Open" | "Partially Invoiced" | "Fully Invoiced";
+  deliveryStatus?: "Unknown" | "Pending" | "Partially Fulfilled" | "Completed";
   sourceFileName?: string | null;
   sourceMimeType?: string | null;
   extractedText?: string | null;
@@ -53,6 +61,7 @@ const POItemSchema = new Schema<IPOItemDoc>({
   hsnCode: { type: String, default: null },
   unit: { type: String, default: null },
   orderedQuantity: { type: Number, required: true, min: 0 },
+  deliveredQuantity: { type: Number, default: null, min: 0 },
   invoicedQuantity: { type: Number, default: 0, min: 0 },
   unitPrice: { type: Number, required: true, min: 0 },
   taxRate: { type: Number, default: null },
@@ -73,6 +82,12 @@ const PurchaseOrderSchema = new Schema<IPurchaseOrder>(
     poDate: { type: Date, default: null },
     deliveryDate: { type: Date, default: null },
     currency: { type: String, default: "INR", trim: true },
+    originalCurrency: { type: String, default: null, trim: true },
+    normalizedCurrency: { type: String, default: "INR", trim: true },
+    normalizedTotalAmount: { type: Number, default: null },
+    exchangeRateUsed: { type: Number, default: null },
+    exchangeRateDate: { type: String, default: null },
+    exchangeRateProvider: { type: String, default: null },
     items: { type: [POItemSchema], default: [] },
     subtotal: { type: Number, default: 0 },
     taxAmount: { type: Number, default: 0 },
@@ -88,6 +103,11 @@ const PurchaseOrderSchema = new Schema<IPurchaseOrder>(
       type: String,
       enum: ["Open", "Partially Invoiced", "Fully Invoiced"],
       default: "Open",
+    },
+    deliveryStatus: {
+      type: String,
+      enum: ["Unknown", "Pending", "Partially Fulfilled", "Completed"],
+      default: "Unknown",
     },
     sourceFileName: { type: String, default: null },
     sourceMimeType: { type: String, default: null },

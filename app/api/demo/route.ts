@@ -9,7 +9,13 @@ import Vendor from "../../models/Vendor";
 import { evaluateAndSaveInvoice } from "../../lib/processor";
 import { normalizeText, sha256String } from "../../lib/normalize";
 import { fromMinor, toMinor } from "../../lib/money";
-import { ExtractedInvoiceData, ProcessingTimelineStep } from "../../types/domain";
+import {
+  ExtractedInvoiceData,
+  ExtractionEngine,
+  ExtractionFieldUncertainty,
+  ExtractionStatus,
+  ProcessingTimelineStep,
+} from "../../types/domain";
 
 export const runtime = "nodejs";
 
@@ -33,7 +39,12 @@ function readSampleFile(fileName: string): { buffer: Buffer | null; mimeType: st
   }
 }
 
-function buildDemoTimeline(fileName: string, ocrApplied: boolean, ocrConfidence: number | null): ProcessingTimelineStep[] {
+function buildDemoTimeline(
+  fileName: string,
+  engine: ExtractionEngine,
+  ocrApplied: boolean,
+  ocrConfidence: number | null
+): ProcessingTimelineStep[] {
   const now = new Date().toISOString();
   return [
     {
@@ -45,26 +56,19 @@ function buildDemoTimeline(fileName: string, ocrApplied: boolean, ocrConfidence:
     },
     {
       step: 2,
-      name: "Text extraction completed",
+      name: "Document classification & preprocessing",
       status: "completed",
       timestamp: now,
-      detail: `Extracted text content from "${fileName}".`,
+      detail: `Classified "${fileName}" for ${engine} pipeline.`,
     },
     {
       step: 3,
-      name: "OCR applied, if necessary",
-      status: ocrApplied ? "completed" : "skipped",
-      timestamp: now,
-      detail: ocrApplied
-        ? `Tesseract OCR applied on scanned copy (confidence: ${ocrConfidence ?? 92}%).`
-        : "Machine-readable document; OCR not required.",
-    },
-    {
-      step: 4,
-      name: "AI extraction completed",
+      name: "Extraction engine & fallback routing",
       status: "completed",
       timestamp: now,
-      detail: "Structured invoice JSON loaded and schema-checked.",
+      detail: ocrApplied
+        ? `Engine: ${engine} · Tesseract OCR confidence: ${ocrConfidence ?? 92}%`
+        : `Engine: ${engine} · Machine/vision extraction completed`,
     },
   ];
 }
@@ -73,21 +77,26 @@ export async function POST() {
   try {
     await connectDB();
 
-    // Clear existing synthetic demo records cleanly so demo reset is idempotent
     await Promise.all([
       Invoice.deleteMany({ isSyntheticDemo: true }),
       PurchaseOrder.deleteMany({ isSyntheticDemo: true }),
       Vendor.deleteMany({ isSyntheticDemo: true }),
     ]);
 
-    // Ensure default 2% tolerance setting
     await Settings.findOneAndUpdate(
       { key: "default" },
-      { $setOnInsert: { key: "default", amountTolerancePercent: 2 } },
+      {
+        $setOnInsert: {
+          key: "default",
+          amountTolerancePercent: 2,
+          ocrConfidenceThreshold: 80,
+          requireVendorApproval: false,
+          baseCurrency: "INR",
+        },
+      },
       { upsert: true }
     );
 
-    // 1. Seed Synthetic Vendors (including an explicitly UNAPPROVED vendor)
     const demoVendors = [
       {
         vendorId: "VND-101",
@@ -128,14 +137,9 @@ export async function POST() {
     ];
 
     for (const v of demoVendors) {
-      await Vendor.findOneAndUpdate(
-        { vendorId: v.vendorId },
-        { $set: v },
-        { upsert: true }
-      );
+      await Vendor.findOneAndUpdate({ vendorId: v.vendorId }, { $set: v }, { upsert: true });
     }
 
-    // 2. Seed Synthetic Purchase Orders covering all 4 Edge Cases
     const poSpecs = [
       {
         poNumber: "PO-2026-101",
@@ -149,6 +153,7 @@ export async function POST() {
             itemId: "IND-501",
             name: "Hydraulic Valve Assembly",
             orderedQuantity: 10,
+            deliveredQuantity: 7,
             invoicedQuantity: 0,
             unitPrice: 10000,
             subtotal: 100000,
@@ -160,8 +165,8 @@ export async function POST() {
         subtotal: 100000,
         taxAmount: 0,
         totalAmount: 100000,
+        deliveryStatus: "Partially Fulfilled" as const,
       },
-      // Edge Case 2: Two open POs from Metro Office Tech for same item -> ambiguous when PO# missing
       {
         poNumber: "PO-2026-201",
         vendorId: "VND-201",
@@ -174,6 +179,7 @@ export async function POST() {
             itemId: "IT-100",
             name: "Enterprise Wireless Access Point",
             orderedQuantity: 5,
+            deliveredQuantity: 5,
             invoicedQuantity: 0,
             unitPrice: 8000,
             subtotal: 40000,
@@ -185,6 +191,7 @@ export async function POST() {
         subtotal: 40000,
         taxAmount: 0,
         totalAmount: 40000,
+        deliveryStatus: "Completed" as const,
       },
       {
         poNumber: "PO-2026-202",
@@ -198,6 +205,7 @@ export async function POST() {
             itemId: "IT-100",
             name: "Enterprise Wireless Access Point",
             orderedQuantity: 5,
+            deliveredQuantity: 0,
             invoicedQuantity: 0,
             unitPrice: 8000,
             subtotal: 40000,
@@ -209,8 +217,8 @@ export async function POST() {
         subtotal: 40000,
         taxAmount: 0,
         totalAmount: 40000,
+        deliveryStatus: "Pending" as const,
       },
-      // Edge Case 4: PO with sufficient balance (50,000) for independent 10,100 vs 11,000 tests
       {
         poNumber: "PO-2026-301",
         vendorId: "VND-301",
@@ -222,18 +230,20 @@ export async function POST() {
           {
             itemId: "PKG-10",
             name: "Corrugated Shipping Pallets",
-            orderedQuantity: 5,
+            orderedQuantity: 8,
+            deliveredQuantity: 8,
             invoicedQuantity: 0,
             unitPrice: 10000,
-            subtotal: 50000,
-            totalPrice: 50000,
+            subtotal: 80000,
+            totalPrice: 80000,
             unitPriceMinor: toMinor(10000, "INR"),
-            totalPriceMinor: toMinor(50000, "INR"),
+            totalPriceMinor: toMinor(80000, "INR"),
           },
         ],
-        subtotal: 50000,
+        subtotal: 80000,
         taxAmount: 0,
-        totalAmount: 50000,
+        totalAmount: 80000,
+        deliveryStatus: "Completed" as const,
       },
     ];
 
@@ -245,6 +255,12 @@ export async function POST() {
           $set: {
             ...poSpec,
             vendorNormalizedName: normalizeText(poSpec.vendorName),
+            originalCurrency: poSpec.currency,
+            normalizedCurrency: "INR",
+            normalizedTotalAmount: poSpec.totalAmount,
+            exchangeRateUsed: 1,
+            exchangeRateDate: "2026-11-01",
+            exchangeRateProvider: "identity",
             invoicedAmount: 0,
             remainingAmount: fromMinor(totalMinor, poSpec.currency),
             subtotalMinor: toMinor(poSpec.subtotal, poSpec.currency),
@@ -260,19 +276,30 @@ export async function POST() {
       );
     }
 
-    // 3. Process Demo Invoices sequentially through the REAL deterministic engine
     const demoInvoices: Array<{
       fileName: string;
+      engine: ExtractionEngine;
+      aiProvider: string;
+      aiModel: string;
+      extractionStatus: ExtractionStatus;
       ocrApplied: boolean;
       ocrConfidence: number | null;
+      uncertainFields: ExtractionFieldUncertainty[];
+      reviewReasons: string[];
       extractedText: string;
       extracted: ExtractedInvoiceData;
+      partialPayment?: { amount: number; date: string; ref: string };
     }> = [
-      // Edge Case 1A: ₹40,000 against ₹100,000 PO -> APPROVED
       {
         fileName: "INV-101-A_Partial_40k.pdf",
+        engine: "text_groq",
+        aiProvider: "Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: false,
         ocrConfidence: null,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
           "SYNTHETIC SAMPLE\nInvoice Number: INV-101-A\nPO Reference: PO-2026-101\nVendor: Apex Industrial Supplies Pvt Ltd (VND-101)\nItem: Hydraulic Valve Assembly (IND-501) Qty: 4 Unit Price: 10000 Total: INR 40000",
         extracted: {
@@ -283,7 +310,7 @@ export async function POST() {
           vendorName: "Apex Industrial Supplies Pvt Ltd",
           vendorGSTIN: "27AABCA1234F1Z5",
           invoiceDate: "2026-11-05",
-          dueDate: "2026-12-05",
+          dueDate: "2026-12-20",
           currency: "INR",
           items: [
             {
@@ -303,17 +330,23 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 1A: First partial invoice ₹40,000"],
+            confidenceNotes: [],
           },
         },
+        partialPayment: { amount: 15000, date: "2026-11-10", ref: "UTR-DEMO-001" },
       },
-      // Edge Case 1B: ₹35,000 against ₹100,000 PO -> APPROVED (Remaining ₹25,000)
       {
         fileName: "INV-101-B_Partial_35k.docx",
+        engine: "text_groq",
+        aiProvider: "Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: false,
         ocrConfidence: null,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
-          "SYNTHETIC SAMPLE\nInvoice Number: INV-101-B\nPO Reference: PO-2026-101\nVendor: Apex Industrial Supplies Pvt Ltd (VND-101)\nItem: Hydraulic Valve Assembly (IND-501) Qty: 3.5 Unit Price: 10000 Total: INR 35000",
+          "SYNTHETIC SAMPLE\nInvoice Number: INV-101-B\nPO Reference: PO-2026-101\nVendor: Apex Industrial Supplies Pvt Ltd (VND-101)\nDue Date: 2026-11-15 (Overdue example)\nItem: Hydraulic Valve Assembly (IND-501) Qty: 3.5 Unit Price: 10000 Total: INR 35000",
         extracted: {
           documentType: "invoice",
           invoiceNumber: "INV-101-B",
@@ -321,8 +354,8 @@ export async function POST() {
           vendorId: "VND-101",
           vendorName: "Apex Industrial Supplies Pvt Ltd",
           vendorGSTIN: "27AABCA1234F1Z5",
-          invoiceDate: "2026-11-12",
-          dueDate: "2026-12-12",
+          invoiceDate: "2026-11-02",
+          dueDate: "2026-11-15",
           currency: "INR",
           items: [
             {
@@ -342,15 +375,20 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 1B: Second partial invoice ₹35,000"],
+            confidenceNotes: [],
           },
         },
       },
-      // Edge Case 1C: ₹30,000 against ₹25,000 remaining -> REJECTED
       {
         fileName: "INV-101-C_OverInvoice_30k.pdf",
+        engine: "text_groq",
+        aiProvider: "Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: false,
         ocrConfidence: null,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
           "SYNTHETIC SAMPLE\nInvoice Number: INV-101-C\nPO Reference: PO-2026-101\nVendor: Apex Industrial Supplies Pvt Ltd (VND-101)\nItem: Hydraulic Valve Assembly (IND-501) Qty: 3 Unit Price: 10000 Total: INR 30000",
         extracted: {
@@ -381,15 +419,20 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 1C: Cumulative over-invoicing ₹30,000 vs ₹25,000 remaining"],
+            confidenceNotes: [],
           },
         },
       },
-      // Edge Case 2: Missing PO Reference -> NEEDS_REVIEW with candidate POs
       {
         fileName: "INV-202_Missing_PO_Ref.pdf",
+        engine: "text_groq",
+        aiProvider: "Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: false,
         ocrConfidence: null,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
           "SYNTHETIC SAMPLE\nInvoice Number: INV-202\nPO Reference: (Missing)\nVendor: Metro Office Tech Solutions (VND-201)\nItem: Enterprise Wireless Access Point (IT-100) Qty: 5 Unit Price: 8000 Total: INR 40000",
         extracted: {
@@ -420,17 +463,22 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 2: Missing PO number with multiple candidate POs"],
+            confidenceNotes: [],
           },
         },
       },
-      // Edge Case 3: Duplicate Invoice via Scanned Copy (different filename + OCR) -> REJECTED
       {
         fileName: "INV-101-A_Scanned_Duplicate.png",
+        engine: "tesseract",
+        aiProvider: "Tesseract.js + Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: true,
-        ocrConfidence: 94.5,
+        ocrConfidence: 94.0,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
-          "APEX INDUSTRIAL SUPPLIES PVT LTD - INVOICE\nSYNTHETIC SCANNED DOCUMENT\nInvoice Number: INV-101-A\nReferenced PO: PO-2026-101\nVendor ID: VND-101\nItem: Hydraulic Valve Assembly (IND-501)\nQuantity: 4\nUnit Price: INR 10000.00\nTotal Amount: INR 40000.00",
+          "APEX INDUSTRIAL SUPPLIES PVT LTD - INVOICE\nInvoice Number: INV-101-A\nReferenced PO: PO-2026-101\nVendor ID: VND-101\nTotal Amount: INR 40000.00",
         extracted: {
           documentType: "invoice",
           invoiceNumber: "INV-101-A",
@@ -459,15 +507,20 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 3: Scanned duplicate detected via extracted vendor + invoice number"],
+            confidenceNotes: [],
           },
         },
       },
-      // Edge Case 4A: Within 2% Tolerance (₹10,100 vs ₹10,000) -> APPROVED
       {
         fileName: "INV-301_Tolerance_10100.pdf",
+        engine: "text_groq",
+        aiProvider: "Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: false,
         ocrConfidence: null,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
           "SYNTHETIC SAMPLE\nInvoice Number: INV-301\nPO Reference: PO-2026-301\nVendor: Precision Packaging Co (VND-301)\nItem: Corrugated Shipping Pallets (PKG-10) Qty: 1 Unit Price: 10100 Total: INR 10100",
         extracted: {
@@ -498,15 +551,20 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 4A: 1.00% variance within 2% tolerance"],
+            confidenceNotes: [],
           },
         },
       },
-      // Edge Case 4B: Exceeds 2% Tolerance (₹11,000 vs ₹10,000) -> NEEDS_REVIEW
       {
         fileName: "INV-302_Discrepancy_11000.pdf",
+        engine: "text_groq",
+        aiProvider: "Groq",
+        aiModel: "openai/gpt-oss-120b",
+        extractionStatus: "Extracted Successfully",
         ocrApplied: false,
         ocrConfidence: null,
+        uncertainFields: [],
+        reviewReasons: [],
         extractedText:
           "SYNTHETIC SAMPLE\nInvoice Number: INV-302\nPO Reference: PO-2026-301\nVendor: Precision Packaging Co (VND-301)\nItem: Corrugated Shipping Pallets (PKG-10) Qty: 1 Unit Price: 11000 Total: INR 11000",
         extracted: {
@@ -537,7 +595,64 @@ export async function POST() {
             calculatedOrInferred: [],
             bundledItemsDetected: false,
             taxHandling: "none",
-            confidenceNotes: ["Synthetic Edge Case 4B: 10.00% variance exceeds 2% tolerance"],
+            confidenceNotes: [],
+          },
+        },
+      },
+      // Handwritten multimodal example requiring human review
+      {
+        fileName: "INV-401_Handwritten_Sample.png",
+        engine: "gemini",
+        aiProvider: "Google Gemini",
+        aiModel: "gemini-3.8-flash",
+        extractionStatus: "Needs Review",
+        ocrApplied: false,
+        ocrConfidence: null,
+        uncertainFields: [
+          {
+            field: "totalAmount",
+            reason: "Handwritten digit in total amount requires human confirmation.",
+            supportingText: "Total Amount: INR 20000",
+          },
+        ],
+        reviewReasons: ["Extraction uncertainty flagged on handwritten totalAmount."],
+        extractedText: "[Extracted via Gemini multimodal (synthetic handwritten demo)]",
+        extracted: {
+          documentType: "invoice",
+          invoiceNumber: "INV-401-HW",
+          poNumber: "PO-2026-301",
+          vendorId: "VND-301",
+          vendorName: "Precision Packaging Co",
+          vendorGSTIN: "27AABCP9012K1Z2",
+          invoiceDate: "2026-11-24",
+          dueDate: "2026-12-24",
+          currency: "INR",
+          items: [
+            {
+              itemId: "PKG-10",
+              name: "Corrugated Shipping Pallets",
+              quantity: 2,
+              unitPrice: 10000,
+              subtotal: 20000,
+              totalPrice: 20000,
+              isHandwritten: true,
+            },
+          ],
+          subtotal: 20000,
+          taxAmount: 0,
+          totalAmount: 20000,
+          extractionMeta: {
+            explicitlyExtracted: ["invoiceNumber", "poNumber", "vendorName", "items"],
+            calculatedOrInferred: [],
+            bundledItemsDetected: false,
+            taxHandling: "none",
+            confidenceNotes: ["Handwritten amounts detected"],
+            uncertainFields: [
+              {
+                field: "totalAmount",
+                reason: "Handwritten digit requires confirmation.",
+              },
+            ],
           },
         },
       },
@@ -545,26 +660,72 @@ export async function POST() {
 
     for (const demo of demoInvoices) {
       const { buffer, mimeType } = readSampleFile(demo.fileName);
-      await evaluateAndSaveInvoice({
+      const saved = await evaluateAndSaveInvoice({
         existingInvoiceDoc: null,
         extracted: demo.extracted,
         rawExtractedJson: demo.extracted,
         extractedText: demo.extractedText,
+        extractionStatus: demo.extractionStatus,
+        extractionEngine: demo.engine,
+        aiProvider: demo.aiProvider,
+        aiModel: demo.aiModel,
+        fallbackTriggered: false,
+        fallbackReason: null,
+        technicalFailures: [],
+        imageQualityWarnings: [],
+        preprocessingApplied: [],
+        preprocessedImageData: null,
+        uncertainFields: demo.uncertainFields,
+        conflictingFields: [],
         ocrApplied: demo.ocrApplied,
         ocrConfidence: demo.ocrConfidence,
+        ocrWordConfidences: [],
+        pageExtractionSummary: ["Synthetic demo scenario"],
+        processingDurationMs: 420,
+        reviewReasons: demo.reviewReasons,
         sourceFileName: demo.fileName,
         sourceMimeType: mimeType,
         sourceFileData: buffer ? buffer.toString("base64") : null,
         documentHash: sha256String(`synthetic:${demo.fileName}`),
-        timelinePrefix: buildDemoTimeline(demo.fileName, demo.ocrApplied, demo.ocrConfidence),
+        timelinePrefix: buildDemoTimeline(
+          demo.fileName,
+          demo.engine,
+          demo.ocrApplied,
+          demo.ocrConfidence
+        ),
         isSyntheticDemo: true,
       });
+
+      if (demo.partialPayment && saved.decision === "APPROVED") {
+        const payAmt = demo.partialPayment.amount;
+        const payMinor = toMinor(payAmt, "INR");
+        const totalMinor = saved.totalMinor || toMinor(saved.totalAmount ?? 0, "INR");
+        const remMinor = Math.max(0, totalMinor - payMinor);
+        saved.totalPaidAmount = payAmt;
+        saved.totalPaidMinor = payMinor;
+        saved.remainingPayableAmount = fromMinor(remMinor, "INR");
+        saved.remainingPayableMinor = remMinor;
+        saved.paymentStatus = remMinor <= 0 ? "Paid" : "Partially Paid";
+        saved.paymentHistory = [
+          {
+            amount: payAmt,
+            currency: "INR",
+            exchangeRateUsed: 1,
+            amountInBaseCurrency: payAmt,
+            paymentDate: demo.partialPayment.date,
+            reference: demo.partialPayment.ref,
+            method: "NEFT",
+            recordedAt: new Date().toISOString(),
+          },
+        ];
+        await saved.save();
+      }
     }
 
     return NextResponse.json({
       success: true,
       message:
-        "Loaded 4 synthetic vendors, 4 purchase orders, and 7 demo invoices demonstrating all 4 edge cases.",
+        "Loaded 4 synthetic vendors, 4 purchase orders, and 8 demo invoices (split partial payments, overdue, over-invoicing, ambiguous PO, scanned duplicate, tolerance, and handwritten review).",
     });
   } catch (error) {
     console.error("POST /api/demo error:", error);

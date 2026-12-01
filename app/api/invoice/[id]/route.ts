@@ -4,6 +4,9 @@ import Invoice from "../../../models/Invoice";
 import PurchaseOrder from "../../../models/PurchaseOrder";
 import { fromMinor, normalizeCurrency, toMinor } from "../../../lib/money";
 import { normalizeCode, normalizeText } from "../../../lib/normalize";
+import { applyHumanCorrectionsAndRevalidate } from "../../../lib/processor";
+import { getGeminiModelId, isGeminiConfigured } from "../../../lib/gemini";
+import { DEFAULT_GROQ_VISION_MODEL, isGroqConfigured } from "../../../lib/groq";
 
 export const runtime = "nodejs";
 
@@ -15,9 +18,17 @@ export async function GET(
     await connectDB();
     const { id } = await ctx.params;
 
-    const invoice = await Invoice.findById(id, { sourceFileData: 0 })
-      .populate("purchaseOrder")
-      .lean();
+    const [invoice, allPOs] = await Promise.all([
+      Invoice.findById(id, { sourceFileData: 0, preprocessedImageData: 0 })
+        .populate("purchaseOrder")
+        .lean(),
+      PurchaseOrder.find(
+        {},
+        { poNumber: 1, vendorName: 1, totalAmount: 1, remainingAmount: 1, currency: 1, status: 1 }
+      )
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
 
     if (!invoice) {
       return NextResponse.json(
@@ -34,11 +45,50 @@ export async function GET(
       success: true,
       invoice,
       hasPreviewFile,
+      availablePOs: allPOs,
+      availableEngines: {
+        gemini: { configured: isGeminiConfigured(), model: getGeminiModelId() },
+        qwenVision: { configured: isGroqConfigured(), model: DEFAULT_GROQ_VISION_MODEL },
+        tesseract: { configured: true, model: "tesseract.js-eng" },
+      },
     });
   } catch (error) {
     console.error("GET /api/invoice/[id] error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to fetch invoice" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  try {
+    await connectDB();
+    const { id } = await ctx.params;
+    const body = await req.json();
+
+    const updated = await applyHumanCorrectionsAndRevalidate({
+      invoiceId: id,
+      corrections: body.corrections || {},
+      reason: String(body.reason || "Human-in-the-loop manual review"),
+      requestedAction: body.requestedAction,
+      reviewerNotes: body.reviewerNotes,
+    });
+
+    return NextResponse.json({
+      success: true,
+      invoice: updated,
+    });
+  } catch (error) {
+    console.error("PATCH /api/invoice/[id] error:", error);
+    return NextResponse.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Failed to save corrections",
+      },
       { status: 500 }
     );
   }
@@ -60,7 +110,6 @@ export async function DELETE(
       );
     }
 
-    // Reverse PO deduction if this invoice had consumed PO balance
     if (invoice.poDeducted && invoice.appliedToPoId && invoice.poDeductedMinor > 0) {
       const po = await PurchaseOrder.findById(invoice.appliedToPoId);
       if (po) {

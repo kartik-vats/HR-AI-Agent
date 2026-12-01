@@ -7,6 +7,7 @@ const nextConfig: NextConfig = {
     "pdfjs-dist",
     "mammoth",
     "xlsx",
+    "sharp",
   ],
 };
 

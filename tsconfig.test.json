@@ -11,13 +11,21 @@
   },
   "include": [
     "app/types/domain.ts",
+    "app/lib/schemas.ts",
     "app/lib/money.ts",
     "app/lib/normalize.ts",
     "app/lib/matching.ts",
     "app/lib/validation.ts",
     "app/lib/decision.ts",
     "app/lib/ocr.ts",
+    "app/lib/imagePreprocess.ts",
+    "app/lib/gemini.ts",
+    "app/lib/groq.ts",
+    "app/lib/currency.ts",
     "app/lib/documentExtractor.ts",
+    "app/lib/extractionRouter.ts",
+    "app/models/ExchangeRate.ts",
+    "app/models/ExtractionCache.ts",
     "tests/**/*.ts"
   ]
 }

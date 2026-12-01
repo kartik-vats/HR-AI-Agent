@@ -79,7 +79,7 @@ export default function VendorsPage() {
       setEmail("");
       setGstin("");
       setApproved(false);
-      await loadVendors();
+      loadVendors();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add vendor");
     } finally {
@@ -97,7 +97,7 @@ export default function VendorsPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to update vendor");
-      await loadVendors();
+      loadVendors();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update vendor");
     }
@@ -111,7 +111,7 @@ export default function VendorsPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to delete vendor");
-      await loadVendors();
+      loadVendors();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete vendor");
     }
@@ -120,29 +120,25 @@ export default function VendorsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#FAFAFA]">
           Vendor Management
         </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Only approved vendors can pass invoice validation. Vendors are never auto-approved from uploaded documents.
+        <p className="mt-1 text-sm text-slate-600 dark:text-[#A3A3A3]">
+          Manage approved and unapproved suppliers. Vendors are never auto-approved from uploaded documents.
         </p>
       </div>
 
       {error && (
-        <div className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+        <div className="rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
           {error}
         </div>
       )}
 
-      {/* Add Vendor Form */}
-      <form
-        onSubmit={handleAddVendor}
-        className="rounded-lg border border-slate-200 bg-white p-5"
-      >
-        <h2 className="mb-4 text-base font-semibold text-slate-900">Add Vendor</h2>
+      <form onSubmit={handleAddVendor} className="app-card p-5">
+        <h2 className="mb-4 text-base font-semibold">Add Vendor</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-slate-600 dark:text-[#A3A3A3]">
               Vendor Name *
             </label>
             <input
@@ -151,33 +147,35 @@ export default function VendorsPage() {
               value={vendorName}
               onChange={(e) => setVendorName(e.target.value)}
               placeholder="e.g. Apex Industrial Supplies"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              className="app-input mt-1 w-full px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">
-              Vendor ID (optional)
+            <label className="block text-xs font-medium text-slate-600 dark:text-[#A3A3A3]">
+              Vendor ID
             </label>
             <input
               type="text"
               value={vendorId}
               onChange={(e) => setVendorId(e.target.value)}
               placeholder="e.g. VND-101"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              className="app-input mt-1 w-full px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">Email</label>
+            <label className="block text-xs font-medium text-slate-600 dark:text-[#A3A3A3]">
+              Email
+            </label>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="billing@vendor.com"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              className="app-input mt-1 w-full px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-slate-600 dark:text-[#A3A3A3]">
               GSTIN / Tax ID
             </label>
             <input
@@ -185,23 +183,23 @@ export default function VendorsPage() {
               value={gstin}
               onChange={(e) => setGstin(e.target.value)}
               placeholder="Optional"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              className="app-input mt-1 w-full px-3 py-2 text-sm"
             />
           </div>
           <div className="flex flex-col justify-end gap-2">
-            <label className="flex items-center gap-2 text-sm text-slate-700">
+            <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
                 checked={approved}
                 onChange={(e) => setApproved(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300"
+                className="h-4 w-4 rounded"
               />
               Mark as Approved
             </label>
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              className="app-btn-primary rounded-md px-4 py-2 text-sm font-medium disabled:opacity-50"
             >
               {submitting ? "Adding..." : "Add Vendor"}
             </button>
@@ -209,7 +207,6 @@ export default function VendorsPage() {
         </div>
       </form>
 
-      {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <input
@@ -217,25 +214,24 @@ export default function VendorsPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search vendor name, ID, or email..."
-            className="w-64 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+            className="app-input w-64 px-3 py-2 text-sm"
           />
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+            className="app-input px-3 py-2 text-sm"
           >
             <option value="all">All Statuses</option>
             <option value="approved">Approved Only</option>
             <option value="unapproved">Unapproved Only</option>
           </select>
         </div>
-        <span className="text-sm text-slate-500">{vendors.length} vendors</span>
+        <span className="text-sm text-slate-500 dark:text-[#A3A3A3]">{vendors.length} vendors</span>
       </div>
 
-      {/* Vendors Table */}
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+      <div className="app-card overflow-x-auto">
         <table className="w-full text-left text-sm">
-          <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+          <thead className="app-subtle text-xs uppercase text-slate-500 dark:text-[#A3A3A3]">
             <tr>
               <th className="px-5 py-3">Vendor ID</th>
               <th className="px-5 py-3">Vendor Name</th>
@@ -245,29 +241,27 @@ export default function VendorsPage() {
               <th className="px-5 py-3 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200">
+          <tbody className="divide-y divide-slate-200 dark:divide-[#383838]">
             {!loading && vendors.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-5 py-8 text-center text-slate-500">
-                  No vendors found. Add a vendor above or load synthetic demo data from the Dashboard.
+                <td colSpan={6} className="px-5 py-8 text-center text-slate-500 dark:text-[#A3A3A3]">
+                  No vendors found.
                 </td>
               </tr>
             )}
             {vendors.map((v) => (
-              <tr key={v._id} className="hover:bg-slate-50">
-                <td className="px-5 py-3 font-mono text-xs text-slate-700">
-                  {v.vendorId}
-                </td>
-                <td className="px-5 py-3 font-medium text-slate-900">
+              <tr key={v._id} className="hover:bg-slate-50 dark:hover:bg-[#1f1f1f]">
+                <td className="px-5 py-3 font-mono text-xs">{v.vendorId}</td>
+                <td className="px-5 py-3 font-medium">
                   {v.vendorName}
                   {v.isSyntheticDemo && (
-                    <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                    <span className="app-subtle ml-2 rounded border px-1.5 py-0.5 text-[10px]">
                       Synthetic
                     </span>
                   )}
                 </td>
-                <td className="px-5 py-3 text-slate-600">{v.email || "—"}</td>
-                <td className="px-5 py-3 font-mono text-xs text-slate-600">
+                <td className="px-5 py-3 text-slate-600 dark:text-[#A3A3A3]">{v.email || "—"}</td>
+                <td className="px-5 py-3 font-mono text-xs text-slate-600 dark:text-[#A3A3A3]">
                   {v.gstin || "—"}
                 </td>
                 <td className="px-5 py-3">
@@ -278,7 +272,7 @@ export default function VendorsPage() {
                     onClick={() => toggleApproval(v)}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium ${
                       v.approved
-                        ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        ? "border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300"
                         : "bg-emerald-600 text-white hover:bg-emerald-700"
                     }`}
                   >
@@ -286,7 +280,7 @@ export default function VendorsPage() {
                   </button>
                   <button
                     onClick={() => deleteVendor(v._id)}
-                    className="rounded-md border border-rose-200 px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                    className="rounded-md border border-rose-200 dark:border-rose-800 px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300"
                   >
                     Delete
                   </button>

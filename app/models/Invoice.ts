@@ -1,10 +1,19 @@
 import mongoose, { Model, Schema, Types } from "mongoose";
 import type {
+  CorrectionHistoryEntry,
   DecisionStatus,
   DiscrepancyItem,
+  ExtractionEngine,
+  ExtractionFieldConflict,
+  ExtractionFieldUncertainty,
   ExtractionMeta,
+  ExtractionStatus,
   LineItemExtracted,
+  OcrWordConfidence,
+  PaymentRecordItem,
+  PaymentStatus,
   ProcessingTimelineStep,
+  ResolutionAssistantOutput,
   ValidationResultItem,
 } from "../types/domain";
 
@@ -18,8 +27,17 @@ export interface IInvoice {
   invoiceDate?: Date | null;
   dueDate?: Date | null;
   currency?: string | null;
+  originalCurrency?: string | null;
+  normalizedCurrency?: string | null;
+  normalizedTotalAmount?: number | null;
+  normalizedTotalMinor?: number;
+  exchangeRateUsed?: number | null;
+  exchangeRateDate?: string | null;
+  exchangeRateProvider?: string | null;
+  exchangeRateIsStale?: boolean;
   items: LineItemExtracted[];
   subtotal?: number | null;
+  discountAmount?: number | null;
   taxAmount?: number | null;
   totalAmount?: number | null;
   subtotalMinor: number;
@@ -28,6 +46,21 @@ export interface IInvoice {
   extractionMeta: ExtractionMeta;
   rawExtractedJson?: unknown;
   extractedText: string;
+  extractionStatus: ExtractionStatus;
+  extractionEngine?: ExtractionEngine | string | null;
+  aiProvider?: string | null;
+  aiModel?: string | null;
+  fallbackTriggered?: boolean;
+  fallbackReason?: string | null;
+  technicalFailures?: string[];
+  imageQualityWarnings?: string[];
+  preprocessingApplied?: string[];
+  preprocessedImageData?: string | null;
+  uncertainFields?: ExtractionFieldUncertainty[];
+  conflictingFields?: ExtractionFieldConflict[];
+  ocrWordConfidences?: OcrWordConfidence[];
+  pageExtractionSummary?: string[];
+  processingDurationMs?: number | null;
   ocrApplied: boolean;
   ocrConfidence?: number | null;
   sourceFileName: string;
@@ -56,7 +89,19 @@ export interface IInvoice {
   tolerancePercentUsed: number;
   poDeducted: boolean;
   poDeductedMinor: number;
+  poDeductedOriginalMinor?: number;
   appliedToPoId?: Types.ObjectId | string | null;
+  correctionHistory?: CorrectionHistoryEntry[];
+  manualReviewCompleted?: boolean;
+  manuallyVerifiedAt?: Date | null;
+  manualReviewerNotes?: string | null;
+  resolutionAssistant?: ResolutionAssistantOutput | null;
+  paymentStatus?: PaymentStatus;
+  totalPaidAmount?: number;
+  totalPaidMinor?: number;
+  remainingPayableAmount?: number;
+  remainingPayableMinor?: number;
+  paymentHistory?: PaymentRecordItem[];
   isSyntheticDemo: boolean;
 }
 
@@ -68,11 +113,13 @@ const InvoiceItemSchema = new Schema({
   unit: { type: String, default: null },
   quantity: { type: Number, default: null, min: 0 },
   unitPrice: { type: Number, default: null, min: 0 },
+  discount: { type: Number, default: null },
   taxRate: { type: Number, default: null },
   taxAmount: { type: Number, default: null },
   subtotal: { type: Number, default: null },
   totalPrice: { type: Number, default: null },
   isBundled: { type: Boolean, default: false },
+  isHandwritten: { type: Boolean, default: false },
 });
 
 const ValidationResultSchema = new Schema(
@@ -136,6 +183,20 @@ const CandidatePOSchema = new Schema(
   { _id: false }
 );
 
+const PaymentRecordSchema = new Schema(
+  {
+    amount: { type: Number, required: true, min: 0 },
+    currency: { type: String, required: true },
+    exchangeRateUsed: { type: Number, default: 1 },
+    amountInBaseCurrency: { type: Number, required: true, min: 0 },
+    paymentDate: { type: String, required: true },
+    reference: { type: String, default: null },
+    method: { type: String, default: null },
+    notes: { type: String, default: null },
+    recordedAt: { type: String, default: () => new Date().toISOString() },
+  }
+);
+
 const InvoiceSchema = new Schema<IInvoice>(
   {
     invoiceNumber: { type: String, default: null, trim: true, index: true },
@@ -147,8 +208,17 @@ const InvoiceSchema = new Schema<IInvoice>(
     invoiceDate: { type: Date, default: null },
     dueDate: { type: Date, default: null },
     currency: { type: String, default: null, trim: true },
+    originalCurrency: { type: String, default: null, trim: true },
+    normalizedCurrency: { type: String, default: "INR", trim: true },
+    normalizedTotalAmount: { type: Number, default: null },
+    normalizedTotalMinor: { type: Number, default: 0 },
+    exchangeRateUsed: { type: Number, default: null },
+    exchangeRateDate: { type: String, default: null },
+    exchangeRateProvider: { type: String, default: null },
+    exchangeRateIsStale: { type: Boolean, default: false },
     items: { type: [InvoiceItemSchema], default: [] },
     subtotal: { type: Number, default: null },
+    discountAmount: { type: Number, default: null },
     taxAmount: { type: Number, default: null },
     totalAmount: { type: Number, default: null },
     subtotalMinor: { type: Number, default: 0 },
@@ -164,9 +234,38 @@ const InvoiceSchema = new Schema<IInvoice>(
         default: "none",
       },
       confidenceNotes: { type: [String], default: [] },
+      uncertainFields: { type: [Schema.Types.Mixed], default: [] },
+      ambiguousValues: { type: [String], default: [] },
+      supportingReferences: { type: [Schema.Types.Mixed], default: [] },
     },
     rawExtractedJson: { type: Schema.Types.Mixed, default: null },
     extractedText: { type: String, default: "" },
+    extractionStatus: {
+      type: String,
+      enum: [
+        "Uploaded",
+        "Processing",
+        "Extracted Successfully",
+        "Needs Review",
+        "Processing Failed",
+        "Manually Verified",
+      ],
+      default: "Extracted Successfully",
+    },
+    extractionEngine: { type: String, default: null },
+    aiProvider: { type: String, default: null },
+    aiModel: { type: String, default: null },
+    fallbackTriggered: { type: Boolean, default: false },
+    fallbackReason: { type: String, default: null },
+    technicalFailures: { type: [String], default: [] },
+    imageQualityWarnings: { type: [String], default: [] },
+    preprocessingApplied: { type: [String], default: [] },
+    preprocessedImageData: { type: String, default: null },
+    uncertainFields: { type: Schema.Types.Mixed, default: [] } as unknown as undefined,
+    conflictingFields: { type: Schema.Types.Mixed, default: [] } as unknown as undefined,
+    ocrWordConfidences: { type: Schema.Types.Mixed, default: [] } as unknown as undefined,
+    pageExtractionSummary: { type: [String], default: [] },
+    processingDurationMs: { type: Number, default: null },
     ocrApplied: { type: Boolean, default: false },
     ocrConfidence: { type: Number, default: null },
     sourceFileName: { type: String, default: "invoice" },
@@ -195,11 +294,28 @@ const InvoiceSchema = new Schema<IInvoice>(
     tolerancePercentUsed: { type: Number, default: 2 },
     poDeducted: { type: Boolean, default: false },
     poDeductedMinor: { type: Number, default: 0 },
+    poDeductedOriginalMinor: { type: Number, default: 0 },
     appliedToPoId: {
       type: Schema.Types.ObjectId,
       ref: "PurchaseOrder",
       default: null,
     },
+    correctionHistory: { type: Schema.Types.Mixed, default: [] } as unknown as undefined,
+    manualReviewCompleted: { type: Boolean, default: false },
+    manuallyVerifiedAt: { type: Date, default: null },
+    manualReviewerNotes: { type: String, default: null },
+    resolutionAssistant: { type: Schema.Types.Mixed, default: null },
+    paymentStatus: {
+      type: String,
+      enum: ["Unpaid", "Partially Paid", "Paid"],
+      default: "Unpaid",
+      index: true,
+    },
+    totalPaidAmount: { type: Number, default: 0, min: 0 },
+    totalPaidMinor: { type: Number, default: 0, min: 0 },
+    remainingPayableAmount: { type: Number, default: null },
+    remainingPayableMinor: { type: Number, default: 0 },
+    paymentHistory: { type: [PaymentRecordSchema], default: [] },
     isSyntheticDemo: { type: Boolean, default: false },
   },
   { timestamps: true }
