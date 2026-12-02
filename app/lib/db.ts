@@ -1,15 +1,18 @@
 import mongoose from "mongoose";
 import dns from "node:dns";
 
-// Use Google and Cloudflare DNS servers
-dns.setServers(["8.8.8.8", "1.1.1.1"]);
 
+dns.setServers(["8.8.8.8", "1.1.1.1"]);
 declare global {
   var _mongooseConnectionPromise:
     Promise<typeof mongoose> | null | undefined;
 }
 
 export default async function connectDB() {
+
+
+  console.log("DNS Servers:", dns.getServers());
+
   const uri = process.env.MONGODB_URI;
 
   if (!uri) {
