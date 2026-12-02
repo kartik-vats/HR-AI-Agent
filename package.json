@@ -3,17 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-  "dev": "node node_modules/next/dist/bin/next dev",
-  "build": "node node_modules/next/dist/bin/next build",
-  "start": "node node_modules/next/dist/bin/next start",
+    "dev": "node node_modules/next/dist/bin/next dev",
+    "build": "node node_modules/next/dist/bin/next build",
+    "start": "node node_modules/next/dist/bin/next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test .tmp-test/tests/*.test.js",
     "generate:samples": "node scripts/generate-samples.mjs"
   },
-"engines": {
-  "node": "22.x"
-},
+  "engines": {
+    "node": "22.x"
+  },
   "dependencies": {
     "@google/genai": "^3.6.1",
     "@langchain/core": "^0.3.80",

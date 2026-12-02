@@ -39,7 +39,7 @@ function getThemeSnapshot(): ThemeMode {
 }
 
 function getServerThemeSnapshot(): ThemeMode {
-  return "light";
+  return "dark";
 }
 
 const emptySubscribe = () => () => {};

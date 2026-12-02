@@ -94,7 +94,7 @@ export default function Navbar() {
             title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 dark:border-[#383838] bg-slate-800/80 dark:bg-[#262626] text-slate-200 hover:border-blue-400 dark:hover:border-[#F97316] dark:text-[#FDBA74]"
           >
-            {!mounted || theme === "light" ? (
+            {!mounted || theme === "dark" ? (
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 24 24"
